@@ -116,20 +116,31 @@ func UpdateAuthCodeRequest(authCodeSvc *service.AuthCodeService, authCodeReqSvc 
 				return
 			}
 
-			companyHasAuthCode, err := authCodeSvc.CheckAuthCodeExists(request.CompanyNumber)
-			if err != nil {
-				log.ErrorR(req, fmt.Errorf("error retrieving Auth Code from DB: %v", err))
-				utils.WriteErrorMessage(w, req, http.StatusInternalServerError, "error retrieving Auth Code from DB")
-				return
-			}
+			var companyHasAuthCode bool
+			var responseType service.ResponseType
+			if authCodeReqSvc.Config.CompanyAuthcodeAPIEnabled() {
+				companyHasAuthCode, responseType = authCodeReqSvc.SendAuthCodeRequestViaCompanyAuthcodeAPI(
+					authCodeReqDao,
+					request.CompanyNumber,
+					userDetails.(authentication.AuthUserDetails).ID,
+					authCodeRequestID,
+				)
+			} else {
+				companyHasAuthCode, err = authCodeSvc.CheckAuthCodeExists(request.CompanyNumber)
+				if err != nil {
+					log.ErrorR(req, fmt.Errorf("error retrieving Auth Code from DB: %v", err))
+					utils.WriteErrorMessage(w, req, http.StatusInternalServerError, "error retrieving Auth Code from DB")
+					return
+				}
 
-			responseType := authCodeReqSvc.SendAuthCodeRequest(
-				authCodeReqDao,
-				request.CompanyNumber,
-				userDetails.(authentication.AuthUserDetails).Email,
-				authCodeRequestID,
-				companyHasAuthCode,
-			)
+				responseType = authCodeReqSvc.SendAuthCodeRequest(
+					authCodeReqDao,
+					request.CompanyNumber,
+					userDetails.(authentication.AuthUserDetails).Email,
+					authCodeRequestID,
+					companyHasAuthCode,
+				)
+			}
 
 			if responseType == service.NotFound {
 				utils.WriteErrorMessage(w, req, http.StatusNotFound, "officer not found")

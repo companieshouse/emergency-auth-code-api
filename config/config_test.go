@@ -27,3 +27,11 @@ func TestUnitGetConfig(t *testing.T) {
 	})
 
 }
+
+func TestUnitCompanyAuthcodeAPIEnabled(t *testing.T) {
+	Convey("Company authcode API feature flag", t, func() {
+		for flag, expected := range map[string]bool{"": true, "true": true, "false": false, "FALSE": false, "junk": true} {
+			So((&Config{FeatureFlagCompanyAuthcodeAPI: flag}).CompanyAuthcodeAPIEnabled(), ShouldEqual, expected)
+		}
+	})
+}

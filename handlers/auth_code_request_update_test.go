@@ -81,6 +81,7 @@ func TestUnitUpdateAuthCodeRequestHandler(t *testing.T) {
 	// build test config
 	cfg, _ := config.Get()
 	cfg.NewAuthCodeAPIFlow = false
+	cfg.FeatureFlagCompanyAuthcodeAPI = "false"
 	cfg.QueueAPILocalURL = "http://local.test"
 	cfg.QueueAPILocalPath = "/api/queue/authcode"
 	cfg.ChsKafkaApiURL = "http://test.test"
@@ -441,6 +442,7 @@ func TestUnitUpdateAuthCodeRequestHandlerAuthCodeAPIAuthCodeFlow(t *testing.T) {
 			// build test config
 			cfg, _ := config.Get()
 			cfg.NewAuthCodeAPIFlow = true
+			cfg.FeatureFlagCompanyAuthcodeAPI = "false"
 			cfg.AuthCodeAPILocalURL = "http://local.test"
 			cfg.AuthCodeAPILocalPath = "/private/company/%s/authcode/request"
 
@@ -472,6 +474,86 @@ func TestUnitUpdateAuthCodeRequestHandlerAuthCodeAPIAuthCodeFlow(t *testing.T) {
 			res := serveUpdateAuthCodeRequestHandler(context.WithValue(context.Background(), authentication.ContextKeyUserDetails, authentication.AuthUserDetails{}), t, &models.AuthCodeRequest{CompanyNumber: "87654321", Status: "submitted"}, "123", mockDaoAuthcodeService, mockDaoReqService, cfg)
 			So(res.Code, ShouldEqual, http.StatusOK)
 			So(res.Body.String(), ShouldContainSubstring, `"company_number":"87654321"`)
+		})
+	})
+}
+
+func TestUnitUpdateAuthCodeRequestHandlerCompanyAuthcodeAPI(t *testing.T) {
+	const createURL = "http://company-authcode.test/private/company-authcode-api/company/87654321/authcode"
+
+	submit := func(createStatus, notifyStatus int) (*httptest.ResponseRecorder, *models.AuthCodeRequestResourceDao, *http.Request, *http.Request) {
+		cfg, _ := config.Get()
+		cfg.FeatureFlagCompanyAuthcodeAPI = "true"
+		cfg.CompanyAuthcodeAPIURL = "http://company-authcode.test"
+		cfg.ChsKafkaApiURL = "http://test.test"
+
+		mockCtrl := gomock.NewController(t)
+		defer mockCtrl.Finish()
+
+		authCodeDaoResponse := models.AuthCodeRequestResourceDao{
+			Data: models.AuthCodeRequestDataDao{CompanyNumber: "87654321", OfficerID: "321", CreatedBy: models.CreatedByDao{ID: "user-1"}},
+		}
+		var statusUpdate models.AuthCodeRequestResourceDao
+		mockDaoReqService := mocks.NewMockAuthcodeRequestDAOService(mockCtrl)
+		mockDaoReqService.EXPECT().GetAuthCodeRequest("123").Return(&authCodeDaoResponse, nil).AnyTimes()
+		mockDaoReqService.EXPECT().UpdateAuthCodeRequestStatus(gomock.Any()).DoAndReturn(
+			func(r *models.AuthCodeRequestResourceDao) error { statusUpdate = *r; return nil }).AnyTimes()
+
+		// No expectations: any MongoDB authcode access by the handler fails the test
+		mockDaoAuthcodeService := mocks.NewMockAuthcodeDAOService(mockCtrl)
+
+		httpmock.Activate()
+		defer httpmock.DeactivateAndReset()
+		var createReq, notifyReq *http.Request
+		httpmock.RegisterResponder(http.MethodPost, createURL, func(r *http.Request) (*http.Response, error) {
+			createReq = r
+			return httpmock.NewStringResponse(createStatus, ""), nil
+		})
+		httpmock.RegisterResponder(http.MethodPost, createURL+"/notify", func(r *http.Request) (*http.Response, error) {
+			notifyReq = r
+			return httpmock.NewStringResponse(notifyStatus, ""), nil
+		})
+		httpmock.RegisterResponder(http.MethodPost, "http://test.test/send-email", httpmock.NewStringResponder(http.StatusOK, ""))
+
+		ctx := context.WithValue(context.Background(), authentication.ContextKeyUserDetails, authentication.AuthUserDetails{ID: "user-1", Email: "user@example.com"})
+		res := serveUpdateAuthCodeRequestHandler(ctx, t, &models.AuthCodeRequest{CompanyNumber: "87654321", Status: "submitted"}, "123", mockDaoAuthcodeService, mockDaoReqService, cfg)
+		return res, &statusUpdate, createReq, notifyReq
+	}
+
+	Convey("UpdateAuthCodeRequestHandler - company-authcode-api flow", t, func() {
+		Convey("new authcode is created and the officer is notified as an application", func() {
+			res, statusUpdate, createReq, notifyReq := submit(http.StatusCreated, http.StatusAccepted)
+			So(res.Code, ShouldEqual, http.StatusOK)
+			So(statusUpdate.Data.Type, ShouldEqual, "apply")
+			So(createReq.Header.Get("X-On-Behalf-Of-User-Id"), ShouldEqual, "user-1")
+			So(notifyReq.Header.Get("X-On-Behalf-Of-User-Id"), ShouldEqual, "user-1")
+			body, _ := io.ReadAll(notifyReq.Body)
+			So(string(body), ShouldEqual, `{"officer_id":"321"}`)
+		})
+
+		Convey("existing authcode is notified as a reminder", func() {
+			res, statusUpdate, _, notifyReq := submit(http.StatusConflict, http.StatusAccepted)
+			So(res.Code, ShouldEqual, http.StatusOK)
+			So(statusUpdate.Data.Type, ShouldEqual, "reminder")
+			So(notifyReq, ShouldNotBeNil)
+		})
+
+		Convey("officer not found by company-authcode-api", func() {
+			res, _, _, _ := submit(http.StatusConflict, http.StatusNotFound)
+			So(res.Code, ShouldEqual, http.StatusNotFound)
+			So(res.Body.String(), ShouldStartWith, `{"message":"officer not found"}`)
+		})
+
+		Convey("notification rejected downstream", func() {
+			res, _, _, _ := submit(http.StatusConflict, http.StatusBadGateway)
+			So(res.Code, ShouldEqual, http.StatusInternalServerError)
+			So(res.Body.String(), ShouldStartWith, `{"message":"error sending queue item"}`)
+		})
+
+		Convey("authcode creation fails", func() {
+			res, _, _, notifyReq := submit(http.StatusInternalServerError, http.StatusAccepted)
+			So(res.Code, ShouldEqual, http.StatusInternalServerError)
+			So(notifyReq, ShouldBeNil)
 		})
 	})
 }

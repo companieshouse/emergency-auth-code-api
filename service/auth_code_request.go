@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -154,6 +155,35 @@ func (s *AuthCodeRequestService) SendAuthCodeRequest(authCodeReqDao *models.Auth
 	}
 
 	return Success
+}
+
+// SendAuthCodeRequestViaCompanyAuthcodeAPI creates the company's authcode if it has none and asks
+// company-authcode-api to post it to the selected officer's usual residential address. It returns whether
+// the company already had an authcode, which makes the request a reminder rather than an application.
+// userID is the logged-in user making the request, not the officer. Nothing is read from or written to MongoDB.
+func (s *AuthCodeRequestService) SendAuthCodeRequestViaCompanyAuthcodeAPI(
+	authCodeReqDao *models.AuthCodeRequestResourceDao, companyNumber, userID, authCodeRequestID string) (bool, ResponseType) {
+
+	client := authcodeapi.NewCompanyAuthcodeClient(s.Config.CompanyAuthcodeAPIURL, s.Config.InternalAPIKey)
+
+	created, err := client.CreateAuthcode(authCodeRequestID, companyNumber, userID)
+	if err != nil {
+		log.Error(fmt.Errorf("company[%s] error creating authcode via company-authcode-api: %v", companyNumber, err))
+		return false, Error
+	}
+	companyHasAuthCode := !created
+	log.Info(fmt.Sprintf("company[%s] lettertype [%s] via company-authcode-api", companyNumber, getLetterType(companyHasAuthCode)))
+
+	err = client.NotifyOfficer(authCodeRequestID, companyNumber, authCodeReqDao.Data.OfficerID, userID)
+	if errors.Is(err, authcodeapi.ErrNotFound) {
+		log.Error(fmt.Errorf("company[%s] authcode or officer not found via company-authcode-api", companyNumber))
+		return companyHasAuthCode, NotFound
+	}
+	if err != nil {
+		log.Error(fmt.Errorf("company[%s] error requesting letter via company-authcode-api: %v", companyNumber, err))
+		return companyHasAuthCode, Error
+	}
+	return companyHasAuthCode, Success
 }
 
 func sendAuthCodeAPI(cfg *config.Config, item *models.AuthCodeItem, authCodeRequestID string) (err error) {

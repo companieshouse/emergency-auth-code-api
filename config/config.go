@@ -2,6 +2,7 @@
 package config
 
 import (
+	"strconv"
 	"sync"
 
 	"github.com/companieshouse/gofigure"
@@ -30,7 +31,16 @@ type Config struct {
 	CHSAPIKey                      string   `env:"CHS_API_KEY"                       flag:"chs-api-key"                         flagDesc:"API access key"`
 	InternalAPIKey                 string   `env:"API_KEY"                           flag:"internal-api-key"                    flagDesc:"API access key (internal privileges)"`
 	NewAuthCodeAPIFlow             bool     `env:"NEW_AUTHCODE_API_FLOW"             flag:"new-authcode-api-flow"               flagDesc:"New AuthCode API Flow ['true'|'false']"`
+	FeatureFlagCompanyAuthcodeAPI  string   `env:"FEATURE_FLAG_COMPANY_AUTHCODE_API_02122026" flag:"feature-flag-company-authcode-api" flagDesc:"Use company-authcode-api for authcodes instead of MongoDB and chs-authcode-api ['true'|'false'], on unless 'false'"`
+	CompanyAuthcodeAPIURL          string   `env:"COMPANY_AUTHCODE_API_URL"          flag:"company-authcode-api-url"            flagDesc:"Company Authcode API URL (base URL routed through ERIC)"`
 	ChsKafkaApiURL                 string   `env:"CHS_KAFKA_API_URL"                 flag:"chs-kafka-api-url"                   flagDesc:"CHS Kafka API URL"`
+}
+
+// CompanyAuthcodeAPIEnabled reports whether authcodes are handled by company-authcode-api. Like the other
+// services the feature is on unless the flag is explicitly set to false.
+func (c *Config) CompanyAuthcodeAPIEnabled() bool {
+	enabled, err := strconv.ParseBool(c.FeatureFlagCompanyAuthcodeAPI)
+	return err != nil || enabled
 }
 
 // Get returns a pointer to a Config instance populated with values from environment or command-line flags
