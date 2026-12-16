@@ -1,6 +1,6 @@
 module github.com/companieshouse/emergency-auth-code-api
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/companieshouse/chs.go v1.2.18
